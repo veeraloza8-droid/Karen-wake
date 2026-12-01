@@ -21,5 +21,18 @@
             android:name=".WakeListenerService"
             android:exported="false"
             android:foregroundServiceType="microphone" />
+        <service
+            android:name=".KarenQuickSettingsTileService"
+            android:label="Karen"
+            android:icon="@android:drawable/ic_btn_speak_now"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.quicksettings.TOGGLEABLE_TILE"
+                android:value="true" />
+        </service>
     </application>
 </manifest>
