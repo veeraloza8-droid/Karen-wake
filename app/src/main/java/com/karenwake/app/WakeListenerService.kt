@@ -11,6 +11,7 @@ import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
+import android.os.SystemClock
 import android.util.Log
 import org.json.JSONObject
 import org.vosk.Model
@@ -53,9 +54,11 @@ class WakeListenerService : Service() {
             updateNotification("Listening locally for “Hey Karen”")
             listenLoop()
         } catch (e: Exception) {
-            Log.e(TAG, "Wake listener failed", e)
-            updateNotification("Setup failed — open app and try again")
-            stopSelf()
+            if (running) {
+                Log.e(TAG, "Wake listener failed", e)
+                updateNotification("Setup failed — open app and try again")
+                stopSelf()
+            }
         }
     }
 
@@ -87,83 +90,173 @@ class WakeListenerService : Service() {
         zipFile.delete()
     }
 
+    /**
+     * AudioRecord is deliberately recreated for every listening session.
+     * Android Assistant may take the microphone after a wake phrase; the old
+     * AudioRecord can then become invalid even after Assistant closes.
+     */
     private fun listenLoop() {
         val sampleRate = 16000
-        val minBuffer = AudioRecord.getMinBufferSize(sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        if (minBuffer <= 0) throw IllegalStateException("Microphone is unavailable")
-        val audio = AudioRecord(MediaRecorder.AudioSource.MIC, sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT, maxOf(minBuffer, 4096))
-        recorder = audio
-        if (audio.state != AudioRecord.STATE_INITIALIZED) throw IllegalStateException("Could not initialize microphone")
-        val recognizer = Recognizer(model, sampleRate.toFloat())
-        val buffer = ShortArray(2048)
-        audio.startRecording()
-        try {
-            while (running) {
-                val count = audio.read(buffer, 0, buffer.size)
-                if (count > 0) {
-                    val bytes = ByteArray(count * 2)
-                    for (i in 0 until count) {
-                        bytes[i * 2] = (buffer[i].toInt() and 0xff).toByte()
-                        bytes[i * 2 + 1] = (buffer[i].toInt() shr 8).toByte()
-                    }
-                    if (recognizer.acceptWaveForm(bytes, bytes.size)) {
-                        val result = JSONObject(recognizer.result).optString("text")
-                        if (isWakePhrase(result)) launchAssistant()
-                    } else {
-                        val partial = JSONObject(recognizer.partialResult).optString("partial")
-                        if (isWakePhrase(partial)) launchAssistant()
+        var lastWakeAt = 0L
+
+        while (running) {
+            var audio: AudioRecord? = null
+            var recognizer: Recognizer? = null
+            var wakeDetected = false
+
+            try {
+                val minBuffer = AudioRecord.getMinBufferSize(
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                )
+                if (minBuffer <= 0) throw IllegalStateException("Microphone is unavailable")
+
+                audio = AudioRecord(
+                    MediaRecorder.AudioSource.MIC,
+                    sampleRate,
+                    AudioFormat.CHANNEL_IN_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                    maxOf(minBuffer, 8192)
+                )
+                recorder = audio
+
+                if (audio.state != AudioRecord.STATE_INITIALIZED) {
+                    throw IllegalStateException("Could not initialize microphone")
+                }
+
+                val activeModel = model ?: throw IllegalStateException("Voice model is not loaded")
+                recognizer = Recognizer(activeModel, sampleRate.toFloat())
+                val buffer = ShortArray(2048)
+                audio.startRecording()
+                updateNotification("Listening locally for “Hey Karen”")
+
+                while (running) {
+                    val count = audio.read(buffer, 0, buffer.size)
+                    if (count > 0) {
+                        val bytes = ByteArray(count * 2)
+                        for (i in 0 until count) {
+                            bytes[i * 2] = (buffer[i].toInt() and 0xff).toByte()
+                            bytes[i * 2 + 1] = (buffer[i].toInt() shr 8).toByte()
+                        }
+
+                        val complete = recognizer.acceptWaveForm(bytes, bytes.size)
+                        val spoken = if (complete) {
+                            JSONObject(recognizer.result).optString("text")
+                        } else {
+                            JSONObject(recognizer.partialResult).optString("partial")
+                        }
+
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastWakeAt > WAKE_COOLDOWN_MS && isWakePhrase(spoken)) {
+                            lastWakeAt = now
+                            wakeDetected = true
+                            launchAssistant()
+                            break
+                        }
+                    } else if (count < 0) {
+                        throw IllegalStateException("Microphone read failed: $count")
                     }
                 }
+            } catch (e: InterruptedException) {
+                if (running) Log.w(TAG, "Listener wait interrupted", e)
+            } catch (e: Exception) {
+                if (running) Log.w(TAG, "Microphone session failed; will recreate it", e)
+            } finally {
+                try {
+                    audio?.let {
+                        if (it.recordingState == AudioRecord.RECORDSTATE_RECORDING) it.stop()
+                        it.release()
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error releasing microphone", e)
+                }
+                recorder = null
+                try {
+                    recognizer?.close()
+                } catch (e: Exception) {
+                    Log.w(TAG, "Error closing recognizer", e)
+                }
             }
-        } finally {
-            try { audio.stop() } catch (_: Exception) {}
-            audio.release()
-            recorder = null
-            recognizer.close()
+
+            // Give Android Assistant time to release the microphone. If audio
+            // initialization failed, retry instead of permanently killing the loop.
+            if (running) {
+                try {
+                    Thread.sleep(if (wakeDetected) ASSISTANT_HANDOFF_DELAY_MS else RETRY_DELAY_MS)
+                } catch (_: InterruptedException) {
+                    if (!running) break
+                }
+            }
         }
     }
 
     private fun isWakePhrase(text: String): Boolean {
-        val normalized = text.lowercase().replace(Regex("[^a-z ]"), " ").replace(Regex("\\s+"), " ").trim()
-        return normalized.contains("hey karen") || normalized.contains("hey caren")
+        val normalized = text.lowercase()
+            .replace(Regex("[^a-z ]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+
+        // Common recognizer spellings for the same spoken name, including
+        // "Karan", which is a frequent Indian-English phonetic rendering.
+        return Regex("\\bhey\\s+(karen|caren|karin|keren|karren|karan|kairen)\\b")
+            .containsMatchIn(normalized)
     }
 
     private fun launchAssistant() {
         updateNotification("Wake phrase detected")
         try {
-            val voice = Intent(Intent.ACTION_VOICE_COMMAND).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try { startActivity(voice) } catch (_: Exception) {
+            val voice = Intent(Intent.ACTION_VOICE_COMMAND)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            try {
+                startActivity(voice)
+            } catch (_: Exception) {
                 startActivity(Intent(Intent.ACTION_ASSIST).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
         } catch (e: Exception) {
             Log.w(TAG, "Android blocked assistant launch from background", e)
         }
-        updateNotification("Listening locally for “Hey Karen”")
     }
 
     private fun updateNotification(message: String) {
-        getSystemService(NotificationManager::class.java).notify(NOTIFICATION_ID, buildNotification(message))
+        getSystemService(NotificationManager::class.java)
+            .notify(NOTIFICATION_ID, buildNotification(message))
     }
 
     private fun buildNotification(message: String): Notification {
-        val pending = PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        return if (Build.VERSION.SDK_INT >= 26) Notification.Builder(this, CHANNEL_ID)
-            .setContentTitle("Karen Wake")
-            .setContentText(message)
-            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setContentIntent(pending)
-            .setOngoing(true)
-            .build()
-        else {
+        val pending = PendingIntent.getActivity(
+            this,
+            0,
+            Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        return if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+                .setContentTitle("Karen Wake")
+                .setContentText(message)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentIntent(pending)
+                .setOngoing(true)
+                .build()
+        } else {
             @Suppress("DEPRECATION")
-            Notification.Builder(this).setContentTitle("Karen Wake").setContentText(message)
-                .setSmallIcon(android.R.drawable.ic_btn_speak_now).setContentIntent(pending).setOngoing(true).build()
+            Notification.Builder(this)
+                .setContentTitle("Karen Wake")
+                .setContentText(message)
+                .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                .setContentIntent(pending)
+                .setOngoing(true)
+                .build()
         }
     }
 
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
-            val channel = NotificationChannel(CHANNEL_ID, "Karen Wake", NotificationManager.IMPORTANCE_LOW)
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Karen Wake",
+                NotificationManager.IMPORTANCE_LOW
+            )
             getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
         }
     }
@@ -184,6 +277,10 @@ class WakeListenerService : Service() {
         private const val CHANNEL_ID = "karen_wake"
         private const val NOTIFICATION_ID = 7001
         private const val MODEL_DIR = "vosk-model"
-        private const val MODEL_URL = "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+        private const val MODEL_URL =
+            "https://alphacephei.com/vosk/models/vosk-model-small-en-us-0.15.zip"
+        private const val WAKE_COOLDOWN_MS = 5000L
+        private const val ASSISTANT_HANDOFF_DELAY_MS = 2500L
+        private const val RETRY_DELAY_MS = 1200L
     }
 }
