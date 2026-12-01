@@ -69,7 +69,7 @@ class MainActivity : Activity() {
         page.addView(brand)
 
         val title = TextView(this).apply {
-            text = "Your voice.\\nYour shortcut."
+            text = "Your voice.\nYour shortcut."
             textSize = 34f
             typeface = Typeface.create("sans-serif", Typeface.BOLD)
             setTextColor(0xFFF5F3FF.toInt())
