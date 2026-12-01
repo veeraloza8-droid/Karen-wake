@@ -130,6 +130,8 @@ class MainActivity : Activity() {
 
         val helpCard = card()
         helpCard.setPadding(dp(16), dp(16), dp(16), dp(16))
+        addLabel(helpCard, "QUICK SETTINGS TILE", 0xFF9B8CFF.toInt())
+        addBody(helpCard, "Add Karen to the panel with Wi-Fi and mobile data: swipe down twice, tap Edit (pencil), find Karen, then drag it into your active tiles. Tap it once to start listening; tap again to stop.")
         addLabel(helpCard, "KEEP KAREN AVAILABLE", 0xFF9B8CFF.toInt())
         addBody(helpCard, "Keep the ongoing Karen Wake notification visible. Set the app’s battery use to Unrestricted if your phone keeps stopping it.")
         val battery = button("OPEN APP BATTERY SETTINGS", 0xFF353044.toInt(), 0xFFF1F0F8.toInt()) {
@@ -147,7 +149,7 @@ class MainActivity : Activity() {
         page.addView(helpCard, helpParams)
 
         val foot = TextView(this).apply {
-            text = "Note: Android can stop microphone access after force-stop, reboot, or certain system restrictions. Open Karen Wake and tap Start again in those cases."
+            text = "Note: Android can stop microphone access after force-stop, reboot, or certain system restrictions. Open Karen Wake and tap Start again in those cases. The tile controls listening; it does not guarantee that Android will allow Assistant to open automatically in the background."
             textSize = 12f
             setTextColor(0xFF858B9D.toInt())
             setPadding(dp(4), dp(18), dp(4), 0)
