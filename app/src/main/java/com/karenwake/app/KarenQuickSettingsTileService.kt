@@ -1,16 +1,15 @@
 package com.karenwake.app
 
+import android.app.PendingIntent
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Build
 import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
-import android.widget.Toast
 
 /**
- * Quick Settings control for starting/stopping Karen's microphone foreground service.
- * A tile tap is an explicit user action; it does not grant permission to launch
- * another app's activity later when a wake phrase is detected.
+ * Quick Settings control for Karen Wake.
+ * Starting microphone capture is delegated to MainActivity so the foreground
+ * service is created while the app has a visible activity.
  */
 class KarenQuickSettingsTileService : TileService() {
 
@@ -30,25 +29,31 @@ class KarenQuickSettingsTileService : TileService() {
                 .putString("state", "stopped")
                 .putString("message", "Karen Wake is stopped")
                 .apply()
-        } else {
-            if (checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-                Toast.makeText(this, "Open Karen Wake and grant microphone permission first.", Toast.LENGTH_LONG).show()
-                syncTile()
-                return
-            }
-
-            try {
-                val intent = Intent(this, WakeListenerService::class.java)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    startForegroundService(intent)
-                } else {
-                    startService(intent)
-                }
-            } catch (e: Exception) {
-                Toast.makeText(this, "Could not start Karen. Open the app and try again.", Toast.LENGTH_LONG).show()
-            }
+            syncTile()
+            return
         }
-        syncTile()
+
+        // A TileService is not a visible Activity. Android restricts starting a
+        // microphone foreground service from this background context. Launch
+        // MainActivity from this explicit tile tap; the Activity starts the
+        // service once it is visible.
+        val launch = Intent(this, MainActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            putExtra(MainActivity.EXTRA_START_FROM_TILE, true)
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val pending = PendingIntent.getActivity(
+                this,
+                31,
+                launch,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+            startActivityAndCollapse(pending)
+        } else {
+            @Suppress("DEPRECATION")
+            startActivityAndCollapse(launch)
+        }
     }
 
     private fun syncTile() {
