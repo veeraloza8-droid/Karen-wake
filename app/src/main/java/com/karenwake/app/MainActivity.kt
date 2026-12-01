@@ -21,6 +21,10 @@ import android.widget.TextView
 import android.widget.Toast
 
 class MainActivity : Activity() {
+    companion object {
+        const val EXTRA_START_FROM_TILE = "com.karenwake.app.START_FROM_TILE"
+    }
+
     private val requestCode = 41
     private lateinit var statusTitle: TextView
     private lateinit var statusDetail: TextView
@@ -38,6 +42,9 @@ class MainActivity : Activity() {
         window.navigationBarColor = 0xFF10131D.toInt()
         window.decorView.systemUiVisibility = 0
         buildScreen()
+        if (intent.getBooleanExtra(EXTRA_START_FROM_TILE, false)) {
+            requestPermissionsAndStart()
+        }
     }
 
     override fun onResume() {
