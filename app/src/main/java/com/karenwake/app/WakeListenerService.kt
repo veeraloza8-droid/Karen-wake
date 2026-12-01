@@ -256,7 +256,9 @@ class WakeListenerService : Service() {
         worker?.interrupt()
         try { wakeLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
         wakeLock = null
-        updateStatus("stopped", "Karen Wake is stopped")
+        val currentState = getSharedPreferences(PREFS, MODE_PRIVATE).getString("state", "stopped")
+        if (currentState != "error") saveState("stopped", "Karen Wake is stopped")
+        getSystemService(NotificationManager::class.java).cancel(NOTIFICATION_ID)
     }
 
     private fun saveState(state: String, message: String) {
